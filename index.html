@@ -1,0 +1,2116 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Online Personal Training — ต้นแบบระบบเทรนออนไลน์</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    /* ตั้งค่าฟอนต์หลักให้รองรับทั้งภาษาไทยและภาษาอังกฤษอย่างชัดเจน */
+    body {
+      font-family: 'Noto Sans Thai', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    /* ซ่อน scrollbar บางส่วนให้นำทางบนมือถือได้ลื่นขึ้น */
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-900 min-h-screen antialiased selection:bg-emerald-600 selection:text-white">
+  <div id="app" class="min-h-screen flex flex-col"></div>
+
+  <script>
+    /**
+     * กุญแจสำหรับเก็บข้อมูลตัวอย่างใน localStorage
+     * ใช้เวอร์ชัน v1 เพื่อให้รีเซ็ตข้อมูลได้สะอาดเมื่อกดปุ่ม Reset Sample Data
+     */
+    const STORAGE_KEY = 'opt_prototype_data_v1';
+
+    /**
+     * สร้างภาพ SVG ข้อมูลจำลองสำหรับมื้ออาหารโดยไม่ต้องพึ่งไฟล์ภายนอก
+     */
+    function createMealSvgDataUrl(title, subtitle, bgStart, bgEnd, accentColor) {
+      const svg = `
+        <svg xmlns="http://www.w3.org/2000/svg" width="480" height="320" viewBox="0 0 480 320">
+          <defs>
+            <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="${bgStart}" />
+              <stop offset="100%" stop-color="${bgEnd}" />
+            </linearGradient>
+          </defs>
+          <rect width="480" height="320" rx="24" fill="url(#bg)" />
+          <circle cx="240" cy="150" r="96" fill="#ffffff" fill-opacity="0.18" />
+          <circle cx="240" cy="150" r="78" fill="#ffffff" fill-opacity="0.92" />
+          <path d="M196 150 Q240 105 284 150 Q240 195 196 150 Z" fill="${accentColor}" fill-opacity="0.85" />
+          <circle cx="218" cy="142" r="10" fill="#16a34a" />
+          <circle cx="262" cy="158" r="9" fill="#ea580c" />
+          <text x="240" y="268" text-anchor="middle" fill="#ffffff" font-family="sans-serif" font-size="22" font-weight="700">${escapeXml(title)}</text>
+          <text x="240" y="294" text-anchor="middle" fill="#ffffff" fill-opacity="0.88" font-family="sans-serif" font-size="14">${escapeXml(subtitle)}</text>
+        </svg>
+      `.trim();
+      return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
+    }
+
+    function escapeXml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+    }
+
+    /**
+     * ข้อมูลตั้งต้นสำหรับทดสอบระบบ (ลูกเทรนตัวอย่าง 3 คน + ข้อมูลฝึก อาหาร และ Check-in)
+     */
+    function getInitialState() {
+      const today = '2026-12-05';
+      const yesterday = '2026-12-04';
+
+      const imgChickenRice = createMealSvgDataUrl(
+        'Chicken Rice & Veggies',
+        'อกไก่ ข้าวกล้อง ผักนึ่ง • Lunch',
+        '#0f766e',
+        '#115e59',
+        '#f59e0b'
+      );
+      const imgSalmonBowl = createMealSvgDataUrl(
+        'Salmon & Quinoa Bowl',
+        'แซลมอน คีนัว อะโวคาโด • Dinner',
+        '#1d4ed8',
+        '#1e3a8a',
+        '#fb7185'
+      );
+      const imgYogurtOats = createMealSvgDataUrl(
+        'Greek Yogurt & Oats',
+        'กรีกโยเกิร์ต ข้าวโอ๊ต เวย์ • Breakfast',
+        '#b45309',
+        '#78350f',
+        '#34d399'
+      );
+
+      return {
+        role: 'client', // 'client' | 'trainer'
+        selectedClientId: 'c01',
+        activeClientTab: 'workout', // 'workout' | 'nutrition' | 'checkin'
+        selectedTrainerClientId: 'c01',
+        trainerFilter: 'all', // 'all' | 'active' | 'need_checkin' | 'expired'
+        trainerSearch: '',
+        nutritionDateFilter: today,
+        rosterTargetCount: 30, // แสดงภาพรวมโควตา/จำนวนลูกเทรนในระบบ (เช่น 30 คน)
+        toastMessage: null,
+
+        clients: [
+          {
+            id: 'c01',
+            code: 'Client 01',
+            nameTh: 'สมชาย',
+            nameEn: 'Somchai',
+            goalTh: 'เพิ่มกล้ามเนื้อ & ลดไขมันหน้าท้อง',
+            goalEn: 'Lean Muscle & Fat Loss',
+            expiresAt: '2026-12-28',
+            isLocked: false,
+            sessionTitle: 'Lower Strength - Day A',
+            sessionSubtitleTh: 'ขาและสะโพก • วันที่ A',
+            sessionSubtitleEn: 'Legs & Glutes • Day A',
+            targets: {
+              calories: 2150,
+              protein: 155,
+              carbs: 225,
+              fats: 68
+            },
+            workouts: [
+              {
+                id: 'w1',
+                name: 'Back Squat',
+                noteTh: 'คุมจังหวะลง 3 วินาที รักษาแนวหลัง',
+                weight: 80,
+                reps: 8,
+                sets: 4,
+                rir: 2,
+                completed: true
+              },
+              {
+                id: 'w2',
+                name: 'Romanian Deadlift (RDL)',
+                noteTh: 'ยืดแฮมสตริง ไม่โค้งหลังล่าง',
+                weight: 70,
+                reps: 10,
+                sets: 3,
+                rir: 2,
+                completed: true
+              },
+              {
+                id: 'w3',
+                name: 'Leg Press',
+                noteTh: 'วางเท้ากลางแป้น กดเต็มช่วง',
+                weight: 120,
+                reps: 12,
+                sets: 3,
+                rir: 1,
+                completed: false
+              },
+              {
+                id: 'w4',
+                name: 'Hanging Leg Raise',
+                noteTh: 'ม้วนสะโพกขึ้นช้าๆ ไม่เหวี่ยงตัว',
+                weight: 0,
+                reps: 12,
+                sets: 3,
+                rir: 2,
+                completed: false
+              }
+            ],
+            meals: [
+              {
+                id: 'm1',
+                date: today,
+                mealType: 'Breakfast',
+                name: 'Greek Yogurt + Oats + Whey',
+                calories: 480,
+                protein: 42,
+                carbs: 52,
+                fats: 11,
+                photoUrl: imgYogurtOats
+              },
+              {
+                id: 'm2',
+                date: today,
+                mealType: 'Lunch',
+                name: 'Grilled Chicken Breast + Brown Rice',
+                calories: 660,
+                protein: 56,
+                carbs: 78,
+                fats: 14,
+                photoUrl: imgChickenRice
+              },
+              {
+                id: 'm3',
+                date: yesterday,
+                mealType: 'Dinner',
+                name: 'Baked Salmon + Quinoa + Asparagus',
+                calories: 620,
+                protein: 46,
+                carbs: 54,
+                fats: 22,
+                photoUrl: imgSalmonBowl
+              }
+            ],
+            checkIns: [
+              {
+                id: 'ci1',
+                date: '2026-11-14',
+                weight: 74.8,
+                waist: 84.5,
+                sleepHours: 7.0,
+                fatigue: 3,
+                stress: 3
+              },
+              {
+                id: 'ci2',
+                date: '2026-11-21',
+                weight: 74.1,
+                waist: 83.2,
+                sleepHours: 7.5,
+                fatigue: 2,
+                stress: 2
+              },
+              {
+                id: 'ci3',
+                date: '2026-11-28',
+                weight: 73.6,
+                waist: 82.0,
+                sleepHours: 7.5,
+                fatigue: 2,
+                stress: 2
+              },
+              {
+                id: 'ci4',
+                date: today,
+                weight: 73.1,
+                waist: 81.2,
+                sleepHours: 8.0,
+                fatigue: 2,
+                stress: 2
+              }
+            ]
+          },
+          {
+            id: 'c02',
+            code: 'Client 02',
+            nameTh: 'กัญญา',
+            nameEn: 'Kanya',
+            goalTh: 'กระชับสัดส่วน & เพิ่มความแข็งแรง',
+            goalEn: 'Tone & Strength',
+            expiresAt: '2026-12-10',
+            isLocked: false,
+            sessionTitle: 'Upper Pull & Core - Day B',
+            sessionSubtitleTh: 'แผ่นหลัง หัวใจสำคัญ และหน้าท้อง • วันที่ B',
+            sessionSubtitleEn: 'Back, Rear Delt & Core • Day B',
+            targets: {
+              calories: 1750,
+              protein: 120,
+              carbs: 175,
+              fats: 55
+            },
+            workouts: [
+              {
+                id: 'w201',
+                name: 'Lat Pulldown',
+                noteTh: 'ดึงศอกลงหาลำตัว บีบสะบัก',
+                weight: 35,
+                reps: 12,
+                sets: 3,
+                rir: 2,
+                completed: true
+              },
+              {
+                id: 'w202',
+                name: 'Seated Cable Row',
+                noteTh: 'อกตั้งตรง ไม่โยกตัวไปมา',
+                weight: 30,
+                reps: 12,
+                sets: 3,
+                rir: 2,
+                completed: false
+              },
+              {
+                id: 'w203',
+                name: 'Face Pull',
+                noteTh: 'ดึงเข้าหาหน้าผาก กางข้อศอกออก',
+                weight: 15,
+                reps: 15,
+                sets: 3,
+                rir: 2,
+                completed: false
+              }
+            ],
+            meals: [
+              {
+                id: 'm201',
+                date: today,
+                mealType: 'Breakfast',
+                name: 'Oatmeal Bowl + Boiled Eggs',
+                calories: 430,
+                protein: 28,
+                carbs: 48,
+                fats: 13,
+                photoUrl: imgYogurtOats
+              },
+              {
+                id: 'm202',
+                date: yesterday,
+                mealType: 'Lunch',
+                name: 'Steamed Chicken + Mixed Greens',
+                calories: 540,
+                protein: 45,
+                carbs: 52,
+                fats: 12,
+                photoUrl: imgChickenRice
+              }
+            ],
+            checkIns: [
+              {
+                id: 'ci201',
+                date: '2026-11-12',
+                weight: 58.6,
+                waist: 69.0,
+                sleepHours: 6.5,
+                fatigue: 4,
+                stress: 3
+              },
+              {
+                id: 'ci202',
+                date: '2026-11-19',
+                weight: 58.1,
+                waist: 68.2,
+                sleepHours: 7.0,
+                fatigue: 3,
+                stress: 3
+              },
+              {
+                id: 'ci203',
+                date: '2026-11-26',
+                weight: 57.7,
+                waist: 67.5,
+                sleepHours: 7.0,
+                fatigue: 3,
+                stress: 2
+              }
+            ]
+          },
+          {
+            id: 'c03',
+            code: 'Client 03',
+            nameTh: 'อนันต์',
+            nameEn: 'Anan',
+            goalTh: 'ฟื้นฟูร่างกาย & สร้างวินัยการฝึก',
+            goalEn: 'Reconditioning & Consistency',
+            expiresAt: '2026-11-25',
+            isLocked: true,
+            sessionTitle: 'Full Body Foundation - Day A',
+            sessionSubtitleTh: 'ฝึกทั้งตัวพื้นฐาน • วันที่ A',
+            sessionSubtitleEn: 'Full Body Basics • Day A',
+            targets: {
+              calories: 2300,
+              protein: 150,
+              carbs: 250,
+              fats: 70
+            },
+            workouts: [
+              {
+                id: 'w301',
+                name: 'Goblet Squat',
+                noteTh: 'ลงลึกเท่าที่สะโพกยืดหยุ่นได้',
+                weight: 24,
+                reps: 10,
+                sets: 3,
+                rir: 3,
+                completed: true
+              },
+              {
+                id: 'w302',
+                name: 'Dumbbell Bench Press',
+                noteTh: 'ลดดัมเบลลงข้างลำตัวทำมุม ~45 องศา',
+                weight: 22,
+                reps: 10,
+                sets: 3,
+                rir: 2,
+                completed: true
+              }
+            ],
+            meals: [
+              {
+                id: 'm301',
+                date: '2026-11-24',
+                mealType: 'Dinner',
+                name: 'Salmon Rice Bowl',
+                calories: 690,
+                protein: 48,
+                carbs: 72,
+                fats: 21,
+                photoUrl: imgSalmonBowl
+              }
+            ],
+            checkIns: [
+              {
+                id: 'ci301',
+                date: '2026-11-10',
+                weight: 81.5,
+                waist: 90.0,
+                sleepHours: 6.0,
+                fatigue: 4,
+                stress: 4
+              },
+              {
+                id: 'ci302',
+                date: '2026-11-20',
+                weight: 80.4,
+                waist: 88.8,
+                sleepHours: 7.0,
+                fatigue: 3,
+                stress: 3
+              }
+            ]
+          }
+        ]
+      };
+    }
+
+    /**
+     * โหลดข้อมูลจาก localStorage พร้อม fallback เป็นข้อมูลตั้งต้นหากมีข้อผิดพลาด
+     */
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return getInitialState();
+        const parsed = JSON.parse(raw);
+        if (!parsed || !Array.isArray(parsed.clients) || parsed.clients.length === 0) {
+          return getInitialState();
+        }
+        return {
+          ...getInitialState(),
+          ...parsed,
+          toastMessage: null
+        };
+      } catch (err) {
+        console.error('Failed to load state from localStorage:', err);
+        return getInitialState();
+      }
+    }
+
+    /**
+     * บันทึกสถานะปัจจุบันลง localStorage
+     */
+    function saveState() {
+      try {
+        const toSave = { ...state, toastMessage: null };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
+      } catch (err) {
+        console.error('Failed to save state to localStorage:', err);
+        showToast('บันทึกข้อมูลลงเครื่องไม่สำเร็จ (พื้นที่เต็มหรือเบราว์เซอร์จำกัด)');
+      }
+    }
+
+    let state = loadState();
+    let toastTimer = null;
+
+    function showToast(msg) {
+      state.toastMessage = msg;
+      render();
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        state.toastMessage = null;
+        render();
+      }, 2800);
+    }
+
+    /**
+     * ตรวจสอบสถานะสมาชิก (Expired / Active / Need Check-in)
+     * อ้างอิงวันที่ปัจจุบันของระบบหรือวันที่ตัวอย่าง 2026-12-05
+     */
+    function getClientStatusInfo(client) {
+      const referenceDate = new Date('2026-12-05T23:59:59');
+      const expiryDate = new Date(client.expiresAt + 'T23:59:59');
+      const isExpiredByDate = isNaN(expiryDate.getTime()) ? false : expiryDate < referenceDate;
+      const isExpired = Boolean(client.isLocked) || isExpiredByDate;
+
+      const completedCount = client.workouts.filter(w => w.completed).length;
+      const allWorkoutsDone = client.workouts.length > 0 && completedCount === client.workouts.length;
+      const hasRecentCheckIn = client.checkIns.some(ci => ci.date >= '2026-12-01');
+
+      if (isExpired) {
+        return {
+          code: 'expired',
+          isExpired: true,
+          labelTh: 'หมดอายุ / ล็อกสิทธิ์',
+          labelEn: 'Expired / Locked',
+          badgeClass: 'bg-rose-100 text-rose-700 border-rose-200'
+        };
+      }
+
+      if (!hasRecentCheckIn) {
+        return {
+          code: 'need_checkin',
+          isExpired: false,
+          labelTh: 'รอ Check-in',
+          labelEn: 'Waiting for check-in',
+          badgeClass: 'bg-amber-100 text-amber-800 border-amber-200'
+        };
+      }
+
+      if (allWorkoutsDone) {
+        return {
+          code: 'workout_completed',
+          isExpired: false,
+          labelTh: 'ฝึกครบแล้ววันนี้',
+          labelEn: 'Workout completed',
+          badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200'
+        };
+      }
+
+      return {
+        code: 'active',
+        isExpired: false,
+        labelTh: 'กำลังเทรนอยู่',
+        labelEn: 'Active',
+        badgeClass: 'bg-sky-100 text-sky-800 border-sky-200'
+      };
+    }
+
+    function getSelectedClient() {
+      return state.clients.find(c => c.id === state.selectedClientId) || state.clients[0];
+    }
+
+    function getTrainerSelectedClient() {
+      return state.clients.find(c => c.id === state.selectedTrainerClientId) || state.clients[0];
+    }
+
+    /**
+     * บีบอัด/อ่านไฟล์รูปภาพอาหารที่ผู้ใช้อัปโหลดเป็น Data URL เพื่อให้แสดงตัวอย่างและเก็บใน localStorage ได้ทันที
+     */
+    function handleMealPhotoUpload(file, callback) {
+      if (!file) return;
+      if (!file.type.startsWith('image/')) {
+        showToast('กรุณาเลือกไฟล์รูปภาพ (.jpg, .png, .webp)');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = function (e) {
+        const img = new Image();
+        img.onload = function () {
+          try {
+            const canvas = document.createElement('canvas');
+            const maxWidth = 640;
+            const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+            canvas.width = Math.round(img.width * scale);
+            canvas.height = Math.round(img.height * scale);
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            callback(canvas.toDataURL('image/jpeg', 0.8));
+          } catch (_) {
+            callback(e.target.result);
+          }
+        };
+        img.onerror = function () {
+          callback(e.target.result);
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    /**
+     * สร้างกราฟ SVG แสดงพัฒนาการรายสัปดาห์ (Weight & Waist)
+     */
+    function renderProgressSvg(checkIns) {
+      if (!checkIns || checkIns.length === 0) {
+        return `<div class="text-sm text-slate-500 py-8 text-center">ยังไม่มีข้อมูล Check-in สำหรับสร้างกราฟ / No check-in data yet</div>`;
+      }
+
+      const sorted = [...checkIns].sort((a, b) => a.date.localeCompare(b.date));
+      const width = 600;
+      const height = 220;
+      const padLeft = 44;
+      const padRight = 24;
+      const padTop = 24;
+      const padBottom = 38;
+      const plotW = width - padLeft - padRight;
+      const plotH = height - padTop - padBottom;
+
+      const weights = sorted.map(d => Number(d.weight) || 0);
+      const minW = Math.floor(Math.min(...weights) - 1.5);
+      const maxW = Math.ceil(Math.max(...weights) + 1.5);
+      const rangeW = Math.max(maxW - minW, 1);
+
+      const points = sorted.map((item, idx) => {
+        const x =
+          sorted.length === 1
+            ? padLeft + plotW / 2
+            : padLeft + (idx / (sorted.length - 1)) * plotW;
+        const y = padTop + plotH - ((Number(item.weight) - minW) / rangeW) * plotH;
+        const shortDate = item.date.slice(5); // MM-DD
+        return { x, y, weight: item.weight, waist: item.waist, label: shortDate };
+      });
+
+      const polylineCoords = points.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+      const areaCoords = [
+        `${points[0].x.toFixed(1)},${(padTop + plotH).toFixed(1)}`,
+        ...points.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`),
+        `${points[points.length - 1].x.toFixed(1)},${(padTop + plotH).toFixed(1)}`
+      ].join(' ');
+
+      const gridLines = [0, 0.5, 1].map(ratio => {
+        const y = padTop + plotH * (1 - ratio);
+        const val = (minW + rangeW * ratio).toFixed(1);
+        return `
+          <line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${width - padRight}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-dasharray="4 4" />
+          <text x="${padLeft - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="#64748b" font-size="11">${val}</text>
+        `;
+      }).join('');
+
+      const dotsAndLabels = points.map(p => `
+        <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5" fill="#059669" stroke="#ffffff" stroke-width="2" />
+        <text x="${p.x.toFixed(1)}" y="${(p.y - 10).toFixed(1)}" text-anchor="middle" fill="#0f172a" font-size="11" font-weight="600">${p.weight} kg</text>
+        <text x="${p.x.toFixed(1)}" y="${height - 12}" text-anchor="middle" fill="#64748b" font-size="11">${p.label}</text>
+      `).join('');
+
+      return `
+        <svg viewBox="0 0 ${width} ${height}" class="w-full h-auto overflow-visible">
+          <defs>
+            <linearGradient id="weightArea" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#10b981" stop-opacity="0.25" />
+              <stop offset="100%" stop-color="#10b981" stop-opacity="0.0" />
+            </linearGradient>
+          </defs>
+          ${gridLines}
+          <polygon points="${areaCoords}" fill="url(#weightArea)" />
+          <polyline fill="none" stroke="#059669" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" points="${polylineCoords}" />
+          ${dotsAndLabels}
+        </svg>
+      `;
+    }
+
+    /**
+     * Render ส่วนหัว Top Bar: สลับโหมด Client View / Trainer Admin, เลือกลูกเทรน และปุ่ม Reset Sample Data
+     */
+    function renderTopBar() {
+      const isClientMode = state.role === 'client';
+      const currentClient = getSelectedClient();
+      const statusInfo = getClientStatusInfo(currentClient);
+
+      return `
+        <header class="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800 shadow-sm">
+          <div class="max-w-6xl mx-auto px-3 sm:px-6 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <!-- ชื่อระบบและโลโก้ -->
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-emerald-500 text-slate-950 font-bold flex items-center justify-center shadow-inner">
+                  PT
+                </div>
+                <div>
+                  <div class="flex items-center gap-2">
+                    <span class="font-bold text-sm sm:text-base tracking-tight">Online Personal Training</span>
+                    <span class="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-emerald-300 border border-slate-700">Prototype</span>
+                  </div>
+                  <p class="text-xs text-slate-400">ระบบเทรนออนไลน์ • ลูกเทรน &amp; เทรนเนอร์ (TH / EN)</p>
+                </div>
+              </div>
+
+              <!-- ปุ่ม Reset Sample Data บนมือถือ -->
+              <button
+                type="button"
+                data-action="reset-data"
+                class="lg:hidden px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition active:scale-[0.98]"
+                title="Reset Sample Data"
+              >
+                รีเซ็ตข้อมูล
+              </button>
+            </div>
+
+            <!-- ตัวสลับ Role + ตัวเลือกลูกเทรน + ปุ่ม Reset -->
+            <div class="flex flex-wrap items-center gap-2 sm:gap-3">
+              <!-- Role Switcher -->
+              <div class="inline-flex rounded-xl bg-slate-800 p-1 border border-slate-700">
+                <button
+                  type="button"
+                  data-action="switch-role"
+                  data-role="client"
+                  class="px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition ${
+                    isClientMode
+                      ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                      : 'text-slate-300 hover:text-white'
+                  }"
+                >
+                  Client View (ลูกเทรน)
+                </button>
+                <button
+                  type="button"
+                  data-action="switch-role"
+                  data-role="trainer"
+                  class="px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition ${
+                    !isClientMode
+                      ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                      : 'text-slate-300 hover:text-white'
+                  }"
+                >
+                  Trainer Admin (เทรนเนอร์)
+                </button>
+              </div>
+
+              <!-- Client Selector เมื่ออยู่โหมด Client View -->
+              ${
+                isClientMode
+                  ? `
+                <div class="flex items-center gap-2 bg-slate-800 border border-slate-700 rounded-xl px-2.5 py-1.5">
+                  <span class="text-xs text-slate-400 hidden sm:inline">บัญชี:</span>
+                  <select
+                    id="client-selector"
+                    data-action="select-client"
+                    class="bg-transparent text-xs sm:text-sm font-medium text-white focus:outline-none cursor-pointer pr-1"
+                  >
+                    ${state.clients
+                      .map(
+                        c => `
+                      <option value="${c.id}" class="bg-slate-900 text-white" ${c.id === currentClient.id ? 'selected' : ''}>
+                        ${c.code} - ${c.nameTh} (${c.nameEn})
+                      </option>
+                    `
+                      )
+                      .join('')}
+                  </select>
+                  <span class="text-[11px] px-2 py-0.5 rounded-full border font-medium ${statusInfo.badgeClass}">
+                    ${statusInfo.labelTh}
+                  </span>
+                </div>
+              `
+                  : ''
+              }
+
+              <!-- ปุ่ม Reset Sample Data บนจอใหญ่ -->
+              <button
+                type="button"
+                data-action="reset-data"
+                class="hidden lg:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition active:scale-[0.98]"
+              >
+                <span>↻</span>
+                <span>Reset Sample Data</span>
+              </button>
+            </div>
+          </div>
+        </header>
+      `;
+    }
+
+    /**
+     * Render มุมมอง Client View (ลูกเทรน)
+     */
+    function renderClientView() {
+      const client = getSelectedClient();
+      const status = getClientStatusInfo(client);
+      const isLocked = status.isExpired;
+
+      const completedCount = client.workouts.filter(w => w.completed).length;
+      const totalExercises = client.workouts.length;
+      const workoutPct = totalExercises > 0 ? Math.round((completedCount / totalExercises) * 100) : 0;
+
+      // คำนวณสารอาหารรวมตามวันที่เลือกในแท็บ Nutrition
+      const filterDate = client.meals.some(m => m.date === state.nutritionDateFilter)
+        ? state.nutritionDateFilter
+        : client.meals[0]?.date || '2026-12-05';
+      const dayMeals = client.meals.filter(m => m.date === filterDate);
+
+      const sumCal = dayMeals.reduce((acc, m) => acc + Number(m.calories || 0), 0);
+      const sumPro = dayMeals.reduce((acc, m) => acc + Number(m.protein || 0), 0);
+      const sumCarb = dayMeals.reduce((acc, m) => acc + Number(m.carbs || 0), 0);
+      const sumFat = dayMeals.reduce((acc, m) => acc + Number(m.fats || 0), 0);
+
+      const uniqueDates = Array.from(
+        new Set(['2026-12-05', '2026-12-04', ...client.meals.map(m => m.date)])
+      ).sort((a, b) => b.localeCompare(a));
+
+      return `
+        <main class="flex-1 max-w-4xl w-full mx-auto px-3 sm:px-6 py-5 space-y-4">
+          <!-- การ์ดข้อมูลสมาชิก & วันหมดอายุ -->
+          <section class="bg-white rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-200/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-xs font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-slate-900 text-white">
+                  ${client.code}
+                </span>
+                <h1 class="text-lg sm:text-xl font-bold text-slate-900">
+                  ${client.nameTh} <span class="text-slate-500 font-normal text-sm">(${client.nameEn})</span>
+                </h1>
+                <span class="text-xs px-2.5 py-0.5 rounded-full border font-medium ${status.badgeClass}">
+                  ${status.labelTh} • ${status.labelEn}
+                </span>
+              </div>
+              <p class="text-xs sm:text-sm text-slate-600 mt-1">
+                เป้าหมาย / Goal: <span class="font-medium text-slate-800">${client.goalTh}</span>
+              </p>
+            </div>
+
+            <div class="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-xs sm:text-sm shrink-0">
+              <div class="text-slate-500">วันหมดอายุสมาชิก / Expiry Date</div>
+              <div class="font-bold tabular-nums mt-0.5 ${isLocked ? 'text-rose-600' : 'text-slate-900'}">
+                ${client.expiresAt}
+              </div>
+            </div>
+          </section>
+
+          <!-- กล่องแจ้งเตือน / ล็อกสิทธิ์เมื่อหมดอายุการเทรน -->
+          ${
+            isLocked
+              ? `
+            <div class="bg-rose-50 border border-rose-200 rounded-2xl p-4 sm:p-5 text-rose-900 shadow-sm">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="space-y-1">
+                  <div class="font-bold text-base flex items-center gap-2">
+                    <span>🔒</span>
+                    <span>บัญชีหมดอายุการเทรนหรือถูกระงับสิทธิ์ชั่วคราว (Membership Expired / Locked)</span>
+                  </div>
+                  <p class="text-xs sm:text-sm text-rose-800">
+                    เมื่อพ้นกำหนดวันที่ ${client.expiresAt} ระบบจะจำกัดการบันทึกข้อมูลใหม่จนกว่าเทรนเนอร์จะต่ออายุสมาชิกในหน้า Trainer Admin
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-action="jump-trainer-client"
+                  data-client-id="${client.id}"
+                  class="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-semibold shrink-0 transition active:scale-[0.98]"
+                >
+                  ไปที่ Trainer Admin เพื่อต่ออายุ
+                </button>
+              </div>
+            </div>
+          `
+              : ''
+          }
+
+          <!-- แท็บนำทางของ Client View -->
+          <nav class="grid grid-cols-3 gap-2 bg-white p-1.5 rounded-2xl shadow-sm border border-slate-200/80">
+            <button
+              type="button"
+              data-action="client-tab"
+              data-tab="workout"
+              class="py-2.5 px-2 rounded-xl text-xs sm:text-sm font-semibold transition flex flex-col sm:flex-row items-center justify-center gap-1 ${
+                state.activeClientTab === 'workout'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }"
+            >
+              <span>🏋️</span>
+              <span>Today / Workout Log</span>
+            </button>
+            <button
+              type="button"
+              data-action="client-tab"
+              data-tab="nutrition"
+              class="py-2.5 px-2 rounded-xl text-xs sm:text-sm font-semibold transition flex flex-col sm:flex-row items-center justify-center gap-1 ${
+                state.activeClientTab === 'nutrition'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }"
+            >
+              <span>🥗</span>
+              <span>Nutrition Log</span>
+            </button>
+            <button
+              type="button"
+              data-action="client-tab"
+              data-tab="checkin"
+              class="py-2.5 px-2 rounded-xl text-xs sm:text-sm font-semibold transition flex flex-col sm:flex-row items-center justify-center gap-1 ${
+                state.activeClientTab === 'checkin'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }"
+            >
+              <span>📊</span>
+              <span>Body &amp; Check-in</span>
+            </button>
+          </nav>
+
+          <!-- เนื้อหาแต่ละแท็บ -->
+          ${
+            state.activeClientTab === 'workout'
+              ? renderWorkoutTab(client, completedCount, totalExercises, workoutPct, isLocked)
+              : state.activeClientTab === 'nutrition'
+              ? renderNutritionTab(client, filterDate, uniqueDates, dayMeals, sumCal, sumPro, sumCarb, sumFat, isLocked)
+              : renderCheckInTab(client, isLocked)
+          }
+        </main>
+      `;
+    }
+
+    /**
+     * แท็บ 1: Today / Workout Log
+     */
+    function renderWorkoutTab(client, completedCount, totalExercises, workoutPct, isLocked) {
+      return `
+        <div class="space-y-4">
+          <!-- การ์ดสรุปตารางฝึกวันนี้ -->
+          <section class="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 shadow-sm">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <span class="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+                  Today's Session • ตารางฝึกวันนี้
+                </span>
+                <h2 class="text-xl sm:text-2xl font-bold mt-0.5">${client.sessionTitle}</h2>
+                <p class="text-xs sm:text-sm text-slate-300 mt-0.5">
+                  ${client.sessionSubtitleTh} • ${client.sessionSubtitleEn}
+                </p>
+              </div>
+              <div class="bg-slate-800/90 border border-slate-700 rounded-xl px-4 py-2.5 text-left sm:text-right">
+                <div class="text-xs text-slate-400">ความคืบหน้า / Completed</div>
+                <div class="text-lg font-bold tabular-nums text-emerald-400">
+                  ${completedCount} / ${totalExercises} <span class="text-xs font-normal text-slate-300">ท่า (${workoutPct}%)</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden mt-4">
+              <div class="h-full bg-emerald-400 transition-all duration-300" style="width: ${workoutPct}%"></div>
+            </div>
+          </section>
+
+          <!-- รายการท่าฝึกแบบโต้ตอบได้ -->
+          <section class="space-y-3">
+            ${client.workouts
+              .map(
+                w => `
+              <div class="bg-white rounded-2xl p-4 sm:p-5 shadow-sm border ${
+                w.completed ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200/80'
+              }">
+                <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div>
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <h3 class="font-bold text-base sm:text-lg text-slate-900">${w.name}</h3>
+                      <span class="text-xs px-2.5 py-0.5 rounded-full font-semibold ${
+                        w.completed
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-slate-100 text-slate-600'
+                      }">
+                        ${w.completed ? '✓ Completed • เสร็จแล้ว' : 'Pending • รอบันทึก'}
+                      </span>
+                    </div>
+                    <p class="text-xs text-slate-500 mt-1">${w.noteTh || ''}</p>
+                  </div>
+
+                  <button
+                    type="button"
+                    ${isLocked ? 'disabled' : ''}
+                    data-action="toggle-workout-complete"
+                    data-workout-id="${w.id}"
+                    class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition shrink-0 ${
+                      isLocked
+                        ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                        : w.completed
+                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                        : 'bg-slate-900 hover:bg-slate-800 text-white'
+                    }"
+                  >
+                    ${w.completed ? 'ยกเลิกสถานะเสร็จ' : 'ทำเครื่องหมายเสร็จแล้ว'}
+                  </button>
+                </div>
+
+                <!-- ฟิลด์กรอก Weight (kg), Reps, Sets, RIR -->
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-4">
+                  <label class="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                    <span class="block text-[11px] font-medium text-slate-500">Weight (kg) • น้ำหนัก</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      ${isLocked ? 'disabled' : ''}
+                      data-action="update-workout-field"
+                      data-workout-id="${w.id}"
+                      data-field="weight"
+                      value="${w.weight}"
+                      class="w-full bg-transparent font-bold text-base text-slate-900 tabular-nums focus:outline-none mt-0.5 disabled:text-slate-400"
+                    />
+                  </label>
+
+                  <label class="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                    <span class="block text-[11px] font-medium text-slate-500">Reps • จำนวนครั้ง</span>
+                    <input
+                      type="number"
+                      min="1"
+                      ${isLocked ? 'disabled' : ''}
+                      data-action="update-workout-field"
+                      data-workout-id="${w.id}"
+                      data-field="reps"
+                      value="${w.reps}"
+                      class="w-full bg-transparent font-bold text-base text-slate-900 tabular-nums focus:outline-none mt-0.5 disabled:text-slate-400"
+                    />
+                  </label>
+
+                  <label class="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                    <span class="block text-[11px] font-medium text-slate-500">Sets • จำนวนเซต</span>
+                    <input
+                      type="number"
+                      min="1"
+                      ${isLocked ? 'disabled' : ''}
+                      data-action="update-workout-field"
+                      data-workout-id="${w.id}"
+                      data-field="sets"
+                      value="${w.sets}"
+                      class="w-full bg-transparent font-bold text-base text-slate-900 tabular-nums focus:outline-none mt-0.5 disabled:text-slate-400"
+                    />
+                  </label>
+
+                  <label class="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                    <span class="block text-[11px] font-medium text-slate-500">RIR • เหลือแรง (0-5)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="5"
+                      ${isLocked ? 'disabled' : ''}
+                      data-action="update-workout-field"
+                      data-workout-id="${w.id}"
+                      data-field="rir"
+                      value="${w.rir}"
+                      class="w-full bg-transparent font-bold text-base text-slate-900 tabular-nums focus:outline-none mt-0.5 disabled:text-slate-400"
+                    />
+                  </label>
+                </div>
+              </div>
+            `
+              )
+              .join('')}
+          </section>
+
+          <!-- ฟอร์มเพิ่มท่าออกกำลังกายใหม่ -->
+          <section class="bg-white rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-200/80">
+            <h3 class="font-bold text-base text-slate-900 mb-3">
+              + เพิ่มท่าออกกำลังกายใหม่ / Add New Exercise Log
+            </h3>
+            <form id="add-workout-form" class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+              <div class="sm:col-span-4">
+                <label class="block text-xs font-medium text-slate-600 mb-1">ชื่อท่า (Exercise Name)</label>
+                <input
+                  type="text"
+                  name="exerciseName"
+                  required
+                  placeholder="เช่น Incline Dumbbell Press"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                />
+              </div>
+              <div class="sm:col-span-2">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Weight (kg)</label>
+                <input
+                  type="number"
+                  name="weight"
+                  step="0.5"
+                  min="0"
+                  value="20"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                />
+              </div>
+              <div class="sm:col-span-2">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Reps</label>
+                <input
+                  type="number"
+                  name="reps"
+                  min="1"
+                  value="10"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                />
+              </div>
+              <div class="sm:col-span-2">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Sets</label>
+                <input
+                  type="number"
+                  name="sets"
+                  min="1"
+                  value="3"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                />
+              </div>
+              <div class="sm:col-span-2">
+                <label class="block text-xs font-medium text-slate-600 mb-1">RIR</label>
+                <input
+                  type="number"
+                  name="rir"
+                  min="0"
+                  max="5"
+                  value="2"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                />
+              </div>
+              <div class="sm:col-span-12 flex justify-end">
+                <button
+                  type="submit"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-sm font-semibold transition active:scale-[0.98]"
+                >
+                  บันทึกท่าฝึกเพิ่ม / Save Exercise
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      `;
+    }
+
+    /**
+     * แท็บ 2: Nutrition Log (เป้าหมายแคลอรี/โปรตีน/คาร์บ/ไขมัน + รูปอาหาร + กรองตามวัน)
+     */
+    function renderNutritionTab(client, filterDate, uniqueDates, dayMeals, sumCal, sumPro, sumCarb, sumFat, isLocked) {
+      const macroCards = [
+        {
+          label: 'Calories • แคลอรี',
+          current: sumCal,
+          target: client.targets.calories,
+          unit: 'kcal',
+          barColor: 'bg-emerald-500'
+        },
+        {
+          label: 'Protein • โปรตีน',
+          current: sumPro,
+          target: client.targets.protein,
+          unit: 'g',
+          barColor: 'bg-sky-500'
+        },
+        {
+          label: 'Carbs • คาร์บ',
+          current: sumCarb,
+          target: client.targets.carbs,
+          unit: 'g',
+          barColor: 'bg-amber-500'
+        },
+        {
+          label: 'Fats • ไขมัน',
+          current: sumFat,
+          target: client.targets.fats,
+          unit: 'g',
+          barColor: 'bg-violet-500'
+        }
+      ];
+
+      return `
+        <div class="space-y-4">
+          <!-- ตัวกรองวันที่ดูมื้ออาหาร -->
+          <section class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 class="font-bold text-base text-slate-900">Nutrition Log &amp; Targets • โภชนาการรายวัน</h2>
+              <p class="text-xs text-slate-500">เลือกวันที่เพื่อดูรายการมื้ออาหารและรูปภาพประกอบ</p>
+            </div>
+            <div class="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
+              ${uniqueDates
+                .map(
+                  d => `
+                <button
+                  type="button"
+                  data-action="filter-nutrition-date"
+                  data-date="${d}"
+                  class="px-3 py-1.5 rounded-xl text-xs font-semibold tabular-nums shrink-0 transition ${
+                    d === filterDate
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }"
+                >
+                  ${d === '2026-12-05' ? 'วันนี้ (' + d + ')' : d}
+                </button>
+              `
+                )
+                .join('')}
+            </div>
+          </section>
+
+          <!-- การ์ดเป้าหมาย 4 รายการพร้อม Progress Bar -->
+          <section class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            ${macroCards
+              .map(m => {
+                const pct = Math.min(100, Math.round((m.current / Math.max(m.target, 1)) * 100));
+                return `
+                <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200/80">
+                  <div class="text-xs font-medium text-slate-500">${m.label}</div>
+                  <div class="text-lg sm:text-xl font-bold text-slate-900 tabular-nums mt-1">
+                    ${m.current} <span class="text-xs font-normal text-slate-400">/ ${m.target} ${m.unit}</span>
+                  </div>
+                  <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden mt-2.5">
+                    <div class="h-full ${m.barColor} transition-all duration-300" style="width: ${pct}%"></div>
+                  </div>
+                  <div class="text-[11px] text-slate-500 tabular-nums mt-1">${pct}% of target</div>
+                </div>
+              `;
+              })
+              .join('')}
+          </section>
+
+          <!-- รายการมื้ออาหารของวันที่เลือก -->
+          <section class="bg-white rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-200/80 space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="font-bold text-base text-slate-900">
+                มื้ออาหารวันที่ ${filterDate} (${dayMeals.length} รายการ)
+              </h3>
+            </div>
+
+            ${
+              dayMeals.length === 0
+                ? `<div class="text-sm text-slate-500 py-6 text-center">ยังไม่มีการบันทึกมื้ออาหารในวันที่เลือก</div>`
+                : `
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                ${dayMeals
+                  .map(
+                    meal => `
+                  <article class="border border-slate-200 rounded-2xl overflow-hidden bg-slate-50/50 flex flex-col">
+                    <img
+                      src="${meal.photoUrl}"
+                      alt="${escapeXml(meal.name)}"
+                      class="w-full h-40 object-cover bg-slate-200"
+                    />
+                    <div class="p-3.5 flex-1 flex flex-col justify-between gap-2">
+                      <div>
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="text-[11px] font-semibold uppercase px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800">
+                            ${meal.mealType || 'Meal'}
+                          </span>
+                          <span class="text-xs text-slate-400 tabular-nums">${meal.date}</span>
+                        </div>
+                        <h4 class="font-bold text-sm sm:text-base text-slate-900 mt-1.5">${meal.name}</h4>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-2 text-xs font-semibold tabular-nums pt-2 border-t border-slate-200/80">
+                        <span class="text-emerald-700">${meal.calories} kcal</span>
+                        <span class="text-slate-300">•</span>
+                        <span class="text-sky-700">Protein ${meal.protein}g</span>
+                        <span class="text-slate-300">•</span>
+                        <span class="text-amber-700">Carbs ${meal.carbs || 0}g</span>
+                        <span class="text-slate-300">•</span>
+                        <span class="text-violet-700">Fat ${meal.fats || 0}g</span>
+                      </div>
+                    </div>
+                  </article>
+                `
+                  )
+                  .join('')}
+              </div>
+            `
+            }
+          </section>
+
+          <!-- ฟอร์มเพิ่มมื้ออาหารใหม่ + อัปโหลดรูปอาหาร -->
+          <section class="bg-white rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-200/80">
+            <h3 class="font-bold text-base text-slate-900 mb-3">
+              + เพิ่มมื้ออาหารและรูปอาหาร / Add Meal Entry
+            </h3>
+            <form id="add-meal-form" class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+              <div class="sm:col-span-3">
+                <label class="block text-xs font-medium text-slate-600 mb-1">วันที่ (Date)</label>
+                <input
+                  type="date"
+                  name="date"
+                  value="${filterDate}"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                />
+              </div>
+              <div class="sm:col-span-3">
+                <label class="block text-xs font-medium text-slate-600 mb-1">มื้อ (Meal Type)</label>
+                <select
+                  name="mealType"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                >
+                  <option value="Breakfast">Breakfast • เช้า</option>
+                  <option value="Lunch">Lunch • กลางวัน</option>
+                  <option value="Dinner">Dinner • เย็น</option>
+                  <option value="Snack">Snack • ของว่าง</option>
+                </select>
+              </div>
+              <div class="sm:col-span-6">
+                <label class="block text-xs font-medium text-slate-600 mb-1">ชื่อมื้ออาหาร (Meal Name)</label>
+                <input
+                  type="text"
+                  name="name"
+                  required
+                  placeholder="เช่น ข้าวอกไก่กระเทียม + ไข่ต้ม 2 ฟอง"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                />
+              </div>
+
+              <div class="sm:col-span-3">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Calories (kcal)</label>
+                <input
+                  type="number"
+                  name="calories"
+                  min="0"
+                  required
+                  value="520"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                />
+              </div>
+              <div class="sm:col-span-3">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Protein (g)</label>
+                <input
+                  type="number"
+                  name="protein"
+                  min="0"
+                  required
+                  value="40"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                />
+              </div>
+              <div class="sm:col-span-3">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Carbs (g)</label>
+                <input
+                  type="number"
+                  name="carbs"
+                  min="0"
+                  value="55"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                />
+              </div>
+              <div class="sm:col-span-3">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Fats (g)</label>
+                <input
+                  type="number"
+                  name="fats"
+                  min="0"
+                  value="14"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                />
+              </div>
+
+              <div class="sm:col-span-12">
+                <label class="block text-xs font-medium text-slate-600 mb-1">
+                  อัปโหลดรูปอาหาร (Food Photo — ไม่เลือกจะใช้ภาพจำลองอัตโนมัติ)
+                </label>
+                <input
+                  type="file"
+                  name="photoFile"
+                  accept="image/*"
+                  ${isLocked ? 'disabled' : ''}
+                  class="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3.5 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-slate-100 file:text-slate-800 hover:file:bg-slate-200 disabled:opacity-50"
+                />
+              </div>
+
+              <div class="sm:col-span-12 flex justify-end">
+                <button
+                  type="submit"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-sm font-semibold transition active:scale-[0.98]"
+                >
+                  บันทึกมื้ออาหาร / Save Meal
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      `;
+    }
+
+    /**
+     * แท็บ 3: Body & Check-in + กราฟพัฒนาการรายสัปดาห์
+     */
+    function renderCheckInTab(client, isLocked) {
+      const latest = client.checkIns[client.checkIns.length - 1] || {};
+
+      return `
+        <div class="space-y-4">
+          <!-- กราฟพัฒนาการน้ำหนักตัวรายสัปดาห์ -->
+          <section class="bg-white rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-200/80">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+              <div>
+                <h2 class="font-bold text-base sm:text-lg text-slate-900">
+                  Weekly Progress Chart • กราฟพัฒนาการน้ำหนักตัว (kg)
+                </h2>
+                <p class="text-xs text-slate-500">
+                  ข้อมูลล่าสุด: น้ำหนัก ${latest.weight ?? '-'} kg • รอบเอว ${latest.waist ?? '-'} cm • นอน ${latest.sleepHours ?? '-'} ชม.
+                </p>
+              </div>
+              <span class="text-xs px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 font-semibold self-start">
+                ${client.checkIns.length} Check-ins
+              </span>
+            </div>
+            ${renderProgressSvg(client.checkIns)}
+          </section>
+
+          <!-- ฟอร์มบันทึก Body & Check-in -->
+          <section class="bg-white rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-200/80">
+            <h3 class="font-bold text-base text-slate-900 mb-3">
+              + บันทึก Body &amp; Daily Check-in
+            </h3>
+            <form id="add-checkin-form" class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <label class="block">
+                <span class="block text-xs font-medium text-slate-600 mb-1">Weight (kg)</span>
+                <input
+                  type="number"
+                  name="weight"
+                  step="0.1"
+                  required
+                  value="${latest.weight || 73.0}"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                />
+              </label>
+
+              <label class="block">
+                <span class="block text-xs font-medium text-slate-600 mb-1">Waist (cm)</span>
+                <input
+                  type="number"
+                  name="waist"
+                  step="0.1"
+                  required
+                  value="${latest.waist || 81.0}"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                />
+              </label>
+
+              <label class="block">
+                <span class="block text-xs font-medium text-slate-600 mb-1">Sleep (hrs)</span>
+                <input
+                  type="number"
+                  name="sleepHours"
+                  step="0.5"
+                  min="0"
+                  max="16"
+                  required
+                  value="${latest.sleepHours || 7.5}"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                />
+              </label>
+
+              <label class="block">
+                <span class="block text-xs font-medium text-slate-600 mb-1">Fatigue (1-5)</span>
+                <input
+                  type="number"
+                  name="fatigue"
+                  min="1"
+                  max="5"
+                  required
+                  value="${latest.fatigue || 2}"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                />
+              </label>
+
+              <label class="block col-span-2 sm:col-span-1">
+                <span class="block text-xs font-medium text-slate-600 mb-1">Stress (1-5)</span>
+                <input
+                  type="number"
+                  name="stress"
+                  min="1"
+                  max="5"
+                  required
+                  value="${latest.stress || 2}"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+                />
+              </label>
+
+              <div class="col-span-2 sm:col-span-5 flex justify-end">
+                <button
+                  type="submit"
+                  ${isLocked ? 'disabled' : ''}
+                  class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-sm font-semibold transition active:scale-[0.98]"
+                >
+                  ส่ง Check-in วันนี้ / Submit Check-in
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <!-- ตารางประวัติ Check-in ย้อนหลัง -->
+          <section class="bg-white rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-200/80 overflow-x-auto">
+            <h3 class="font-bold text-base text-slate-900 mb-3">ประวัติ Check-in ย้อนหลัง</h3>
+            <table class="w-full text-left border-collapse text-xs sm:text-sm tabular-nums">
+              <thead>
+                <tr class="border-b border-slate-200 text-slate-500">
+                  <th class="py-2 pr-3">Date</th>
+                  <th class="py-2 px-3">Weight (kg)</th>
+                  <th class="py-2 px-3">Waist (cm)</th>
+                  <th class="py-2 px-3">Sleep</th>
+                  <th class="py-2 px-3">Fatigue</th>
+                  <th class="py-2 pl-3">Stress</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${[...client.checkIns]
+                  .reverse()
+                  .map(
+                    ci => `
+                  <tr class="border-b border-slate-100 last:border-0">
+                    <td class="py-2.5 pr-3 font-medium text-slate-800">${ci.date}</td>
+                    <td class="py-2.5 px-3 font-bold text-emerald-700">${ci.weight} kg</td>
+                    <td class="py-2.5 px-3">${ci.waist} cm</td>
+                    <td class="py-2.5 px-3">${ci.sleepHours} hrs</td>
+                    <td class="py-2.5 px-3">${ci.fatigue}/5</td>
+                    <td class="py-2.5 pl-3">${ci.stress}/5</td>
+                  </tr>
+                `
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </section>
+        </div>
+      `;
+    }
+
+    /**
+     * Render มุมมอง Trainer Admin View (เทรนเนอร์)
+     */
+    function renderTrainerView() {
+      const statusList = state.clients.map(c => ({
+        client: c,
+        info: getClientStatusInfo(c)
+      }));
+
+      const totalRosterDisplay = Math.max(state.rosterTargetCount || 30, state.clients.length);
+      const activeCount = statusList.filter(x => !x.info.isExpired).length;
+      const needCheckInCount = statusList.filter(x => x.info.code === 'need_checkin').length;
+      const expiredCount = statusList.filter(x => x.info.isExpired).length;
+
+      const query = state.trainerSearch.trim().toLowerCase();
+      const filteredClients = statusList.filter(({ client, info }) => {
+        const matchesFilter =
+          state.trainerFilter === 'all' ||
+          (state.trainerFilter === 'active' && !info.isExpired) ||
+          (state.trainerFilter === 'need_checkin' && info.code === 'need_checkin') ||
+          (state.trainerFilter === 'expired' && info.isExpired);
+
+        const matchesSearch =
+          !query ||
+          client.nameTh.toLowerCase().includes(query) ||
+          client.nameEn.toLowerCase().includes(query) ||
+          client.code.toLowerCase().includes(query) ||
+          client.sessionTitle.toLowerCase().includes(query);
+
+        return matchesFilter && matchesSearch;
+      });
+
+      const detailClient = getTrainerSelectedClient();
+      const detailStatus = getClientStatusInfo(detailClient);
+
+      return `
+        <main class="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 py-5 space-y-5">
+          <!-- หัวข้อภาพรวม Trainer Admin -->
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h1 class="text-xl sm:text-2xl font-bold text-slate-900">
+                Trainer Admin Dashboard • ภาพรวมการดูแลลูกเทรน
+              </h1>
+              <p class="text-xs sm:text-sm text-slate-600">
+                ตรวจสอบสถานะการฝึก โภชนาการ รูปอาหาร และควบคุมวันหมดอายุ/การเข้าถึงของลูกเทรนแต่ละคน
+              </p>
+            </div>
+            <div class="text-xs text-slate-500 bg-white px-3 py-1.5 rounded-xl border border-slate-200 self-start">
+              บัญชีตัวอย่างในระบบ: <strong class="text-slate-800">${state.clients.length} คน</strong> / โควตา <strong class="text-slate-800">${totalRosterDisplay} คน</strong>
+            </div>
+          </div>
+
+          <!-- KPI Summary Cards 4 การ์ด -->
+          <section class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div class="bg-slate-900 text-white rounded-2xl p-4 shadow-sm">
+              <div class="text-xs text-slate-400">Total Clients • โควตาลูกเทรน</div>
+              <div class="text-2xl sm:text-3xl font-bold tabular-nums mt-1">${totalRosterDisplay}</div>
+              <div class="text-[11px] text-emerald-400 mt-1">Sample active profiles: ${state.clients.length}</div>
+            </div>
+
+            <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200/80">
+              <div class="text-xs text-slate-500">Active Clients • กำลังเทรนอยู่</div>
+              <div class="text-2xl sm:text-3xl font-bold tabular-nums text-emerald-700 mt-1">${activeCount}</div>
+              <div class="text-[11px] text-slate-500 mt-1">เข้าใช้งานได้ตามปกติ</div>
+            </div>
+
+            <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200/80">
+              <div class="text-xs text-slate-500">Need Check-in • รอ Check-in</div>
+              <div class="text-2xl sm:text-3xl font-bold tabular-nums text-amber-600 mt-1">${needCheckInCount}</div>
+              <div class="text-[11px] text-slate-500 mt-1">ยังไม่อัปเดต Check-in ในรอบนี้</div>
+            </div>
+
+            <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200/80">
+              <div class="text-xs text-slate-500">Expiring / Expired • หมดอายุ/ล็อก</div>
+              <div class="text-2xl sm:text-3xl font-bold tabular-nums text-rose-600 mt-1">${expiredCount}</div>
+              <div class="text-[11px] text-slate-500 mt-1">จำกัดการเข้าถึงจนกว่าจะต่ออายุ</div>
+            </div>
+          </section>
+
+          <!-- เลย์เอาต์ 2 คอลัมน์บนจอใหญ่: รายชื่อลูกเทรนซ้าย + โปรไฟล์เจาะลึกขวา -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <!-- คอลัมน์ซ้าย: ค้นหา กรอง และรายชื่อลูกเทรน -->
+            <section class="lg:col-span-5 bg-white rounded-2xl p-4 shadow-sm border border-slate-200/80 space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <h2 class="font-bold text-base text-slate-900">รายชื่อลูกเทรน (Client Roster)</h2>
+                <span class="text-xs text-slate-500 tabular-nums">${filteredClients.length} คน</span>
+              </div>
+
+              <!-- ช่องค้นหา -->
+              <input
+                type="search"
+                data-action="trainer-search"
+                value="${escapeXml(state.trainerSearch)}"
+                placeholder="ค้นหาชื่อ เช่น สมชาย, กัญญา, อนันต์ หรือ Client 01..."
+                class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+
+              <!-- ปุ่มกรองสถานะ -->
+              <div class="flex flex-wrap gap-1.5">
+                ${[
+                  { id: 'all', label: 'ทั้งหมด' },
+                  { id: 'active', label: 'Active' },
+                  { id: 'need_checkin', label: 'Need Check-in' },
+                  { id: 'expired', label: 'Expired' }
+                ]
+                  .map(
+                    f => `
+                  <button
+                    type="button"
+                    data-action="trainer-filter"
+                    data-filter="${f.id}"
+                    class="px-2.5 py-1 rounded-lg text-xs font-semibold transition ${
+                      state.trainerFilter === f.id
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }"
+                  >
+                    ${f.label}
+                  </button>
+                `
+                  )
+                  .join('')}
+              </div>
+
+              <!-- รายการลูกเทรน -->
+              <div class="space-y-2.5 pt-1">
+                ${
+                  filteredClients.length === 0
+                    ? `<div class="text-sm text-slate-500 py-8 text-center">ไม่พบลูกเทรนที่ตรงกับเงื่อนไข</div>`
+                    : filteredClients
+                        .map(({ client, info }) => {
+                          const isSelected = client.id === detailClient.id;
+                          return `
+                          <div
+                            data-action="select-trainer-client"
+                            data-client-id="${client.id}"
+                            class="p-3.5 rounded-2xl border cursor-pointer transition ${
+                              isSelected
+                                ? 'border-emerald-500 bg-emerald-50/40 ring-2 ring-emerald-500/20'
+                                : 'border-slate-200 hover:border-slate-300 bg-white'
+                            }"
+                          >
+                            <div class="flex items-start justify-between gap-2">
+                              <div>
+                                <div class="flex items-center gap-2 flex-wrap">
+                                  <span class="text-xs font-bold text-slate-500">${client.code}</span>
+                                  <span class="font-bold text-sm sm:text-base text-slate-900">
+                                    ${client.nameTh} (${client.nameEn})
+                                  </span>
+                                </div>
+                                <p class="text-xs text-slate-500 mt-0.5">${client.sessionTitle}</p>
+                              </div>
+                              <span class="text-[11px] px-2 py-0.5 rounded-full border font-semibold shrink-0 ${info.badgeClass}">
+                                ${info.labelEn}
+                              </span>
+                            </div>
+
+                            <div class="flex items-center justify-between text-xs text-slate-500 mt-3 pt-2.5 border-t border-slate-100 tabular-nums">
+                              <span>หมดอายุ: <strong class="text-slate-700">${client.expiresAt}</strong></span>
+                              <button
+                                type="button"
+                                data-action="open-client-in-client-view"
+                                data-client-id="${client.id}"
+                                class="text-emerald-700 hover:text-emerald-800 font-semibold underline"
+                              >
+                                เปิดมุมมองลูกเทรน →
+                              </button>
+                            </div>
+                          </div>
+                        `;
+                        })
+                        .join('')
+                }
+              </div>
+            </section>
+
+            <!-- คอลัมน์ขวา: รายละเอียดลูกเทรนรายบุคคล + จัดการวันหมดอายุ/ล็อกสิทธิ์ -->
+            <section class="lg:col-span-7 bg-white rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-200/80 space-y-4">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+                <div>
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="text-xs font-bold px-2.5 py-0.5 rounded-full bg-slate-900 text-white">
+                      ${detailClient.code}
+                    </span>
+                    <h2 class="text-lg sm:text-xl font-bold text-slate-900">
+                      ${detailClient.nameTh} (${detailClient.nameEn})
+                    </h2>
+                    <span class="text-xs px-2.5 py-0.5 rounded-full border font-semibold ${detailStatus.badgeClass}">
+                      ${detailStatus.labelTh}
+                    </span>
+                  </div>
+                  <p class="text-xs text-slate-500 mt-1">เป้าหมาย: ${detailClient.goalTh}</p>
+                </div>
+
+                <!-- ปุ่มควบคุมสถานะสมาชิก (ต่ออายุ +14 วัน / ล็อกหรือปลดล็อก) -->
+                <div class="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-action="extend-membership"
+                    data-client-id="${detailClient.id}"
+                    class="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition active:scale-[0.98]"
+                  >
+                    + ต่ออายุ 14 วัน
+                  </button>
+                  <button
+                    type="button"
+                    data-action="toggle-lock-client"
+                    data-client-id="${detailClient.id}"
+                    class="px-3 py-2 rounded-xl border text-xs font-semibold transition active:scale-[0.98] ${
+                      detailClient.isLocked
+                        ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                        : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                    }"
+                  >
+                    ${detailClient.isLocked ? '🔓 ปลดล็อกบัญชี' : '🔒 ล็อกสิทธิ์ (หมดอายุ)'}
+                  </button>
+                </div>
+              </div>
+
+              <!-- กราฟพัฒนาการของลูกเทรนคนนี้ -->
+              <div>
+                <h3 class="font-bold text-sm text-slate-800 mb-2">
+                  พัฒนาการน้ำหนักตัวรายสัปดาห์ (Progress Chart)
+                </h3>
+                ${renderProgressSvg(detailClient.checkIns)}
+              </div>
+
+              <!-- Workout Logs ของลูกเทรน -->
+              <div class="space-y-2 pt-2 border-t border-slate-100">
+                <h3 class="font-bold text-sm text-slate-800">
+                  บันทึกการฝึกล่าสุด (${detailClient.sessionTitle})
+                </h3>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  ${detailClient.workouts
+                    .map(
+                      w => `
+                    <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-2">
+                      <div>
+                        <div class="font-semibold text-xs sm:text-sm text-slate-900">${w.name}</div>
+                        <div class="text-xs text-slate-600 tabular-nums mt-0.5">
+                          ${w.weight} kg • ${w.reps} Reps • ${w.sets} Sets • RIR ${w.rir}
+                        </div>
+                      </div>
+                      <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                        w.completed ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                      }">
+                        ${w.completed ? 'Done' : 'Pending'}
+                      </span>
+                    </div>
+                  `
+                    )
+                    .join('')}
+                </div>
+              </div>
+
+              <!-- Nutrition Photo Log History แยกตามวัน -->
+              <div class="space-y-2.5 pt-2 border-t border-slate-100">
+                <h3 class="font-bold text-sm text-slate-800">
+                  ประวัติมื้ออาหารและรูปถ่ายแยกตามวัน (Nutrition Photo Log)
+                </h3>
+                ${
+                  detailClient.meals.length === 0
+                    ? `<p class="text-xs text-slate-500">ยังไม่มีประวัติมื้ออาหาร</p>`
+                    : `
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    ${detailClient.meals
+                      .map(
+                        m => `
+                      <div class="border border-slate-200 rounded-xl overflow-hidden bg-slate-50">
+                        <img
+                          src="${m.photoUrl}"
+                          alt="${escapeXml(m.name)}"
+                          class="w-full h-32 object-cover bg-slate-200"
+                        />
+                        <div class="p-3">
+                          <div class="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                            <span class="font-semibold text-slate-700">${m.date}</span>
+                            <span>${m.mealType}</span>
+                          </div>
+                          <div class="font-bold text-xs sm:text-sm text-slate-900 mt-1">${m.name}</div>
+                          <div class="text-xs text-emerald-700 font-semibold tabular-nums mt-1">
+                            ${m.calories} kcal • Protein ${m.protein}g
+                          </div>
+                        </div>
+                      </div>
+                    `
+                      )
+                      .join('')}
+                  </div>
+                `
+                }
+              </div>
+
+              <!-- Body & Check-in Metrics -->
+              <div class="space-y-2 pt-2 border-t border-slate-100">
+                <h3 class="font-bold text-sm text-slate-800">
+                  ข้อมูล Body &amp; Check-in ล่าสุด
+                </h3>
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left border-collapse text-xs tabular-nums">
+                    <thead>
+                      <tr class="border-b border-slate-200 text-slate-500">
+                        <th class="py-1.5 pr-2">Date</th>
+                        <th class="py-1.5 px-2">Weight</th>
+                        <th class="py-1.5 px-2">Waist</th>
+                        <th class="py-1.5 px-2">Sleep</th>
+                        <th class="py-1.5 px-2">Fatigue</th>
+                        <th class="py-1.5 pl-2">Stress</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${[...detailClient.checkIns]
+                        .reverse()
+                        .map(
+                          ci => `
+                        <tr class="border-b border-slate-100 last:border-0">
+                          <td class="py-2 pr-2 font-medium">${ci.date}</td>
+                          <td class="py-2 px-2 font-bold text-emerald-700">${ci.weight} kg</td>
+                          <td class="py-2 px-2">${ci.waist} cm</td>
+                          <td class="py-2 px-2">${ci.sleepHours} hrs</td>
+                          <td class="py-2 px-2">${ci.fatigue}/5</td>
+                          <td class="py-2 pl-2">${ci.stress}/5</td>
+                        </tr>
+                      `
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          </div>
+        </main>
+      `;
+    }
+
+    /**
+     * Render หน้าหลักทั้งหมดลงใน #app
+     */
+    function render() {
+      const root = document.getElementById('app');
+      if (!root) return;
+
+      root.innerHTML = `
+        ${renderTopBar()}
+        ${state.role === 'client' ? renderClientView() : renderTrainerView()}
+        ${
+          state.toastMessage
+            ? `
+          <div class="fixed bottom-4 right-4 z-50 bg-slate-900 text-white text-xs sm:text-sm font-medium px-4 py-3 rounded-2xl shadow-lg border border-slate-700">
+            ${escapeXml(state.toastMessage)}
+          </div>
+        `
+            : ''
+        }
+      `;
+
+      bindEvents();
+    }
+
+    /**
+     * ผูก Event Listeners สำหรับปุ่ม ฟิลเตอร์ และฟอร์มต่างๆ หลัง render
+     */
+    function bindEvents() {
+      document.querySelectorAll('[data-action="switch-role"]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.role = btn.dataset.role;
+          saveState();
+          render();
+        });
+      });
+
+      const clientSelect = document.getElementById('client-selector');
+      if (clientSelect) {
+        clientSelect.addEventListener('change', e => {
+          state.selectedClientId = e.target.value;
+          saveState();
+          render();
+        });
+      }
+
+      document.querySelectorAll('[data-action="reset-data"]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state = getInitialState();
+          saveState();
+          showToast('รีเซ็ตข้อมูลตัวอย่างเรียบร้อยแล้ว (Reset Sample Data)');
+        });
+      });
+
+      document.querySelectorAll('[data-action="client-tab"]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.activeClientTab = btn.dataset.tab;
+          saveState();
+          render();
+        });
+      });
+
+      document.querySelectorAll('[data-action="jump-trainer-client"]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.role = 'trainer';
+          state.selectedTrainerClientId = btn.dataset.clientId;
+          saveState();
+          render();
+        });
+      });
+
+      document.querySelectorAll('[data-action="toggle-workout-complete"]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const client = getSelectedClient();
+          const workout = client.workouts.find(w => w.id === btn.dataset.workoutId);
+          if (!workout) return;
+          workout.completed = !workout.completed;
+          saveState();
+          render();
+        });
+      });
+
+      document.querySelectorAll('[data-action="update-workout-field"]').forEach(input => {
+        input.addEventListener('change', e => {
+          const client = getSelectedClient();
+          const workout = client.workouts.find(w => w.id === input.dataset.workoutId);
+          if (!workout) return;
+          const field = input.dataset.field;
+          const val = parseFloat(e.target.value);
+          workout[field] = Number.isNaN(val) ? 0 : Math.max(0, val);
+          saveState();
+          render();
+        });
+      });
+
+      const addWorkoutForm = document.getElementById('add-workout-form');
+      if (addWorkoutForm) {
+        addWorkoutForm.addEventListener('submit', e => {
+          e.preventDefault();
+          const client = getSelectedClient();
+          const fd = new FormData(addWorkoutForm);
+          const name = String(fd.get('exerciseName') || '').trim();
+          if (!name) return;
+
+          client.workouts.push({
+            id: 'w_' + Date.now(),
+            name,
+            noteTh: 'เพิ่มรายการท่าฝึกใหม่โดยลูกเทรน',
+            weight: Math.max(0, parseFloat(fd.get('weight')) || 0),
+            reps: Math.max(1, parseInt(fd.get('reps'), 10) || 1),
+            sets: Math.max(1, parseInt(fd.get('sets'), 10) || 1),
+            rir: Math.min(5, Math.max(0, parseInt(fd.get('rir'), 10) || 0)),
+            completed: false
+          });
+
+          saveState();
+          showToast('เพิ่มท่าออกกำลังกายเรียบร้อยแล้ว');
+        });
+      }
+
+      document.querySelectorAll('[data-action="filter-nutrition-date"]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.nutritionDateFilter = btn.dataset.date;
+          saveState();
+          render();
+        });
+      });
+
+      const addMealForm = document.getElementById('add-meal-form');
+      if (addMealForm) {
+        addMealForm.addEventListener('submit', e => {
+          e.preventDefault();
+          const client = getSelectedClient();
+          const fd = new FormData(addMealForm);
+          const mealName = String(fd.get('name') || '').trim();
+          if (!mealName) return;
+
+          const mealDate = String(fd.get('date') || '2026-12-05');
+          const mealType = String(fd.get('mealType') || 'Lunch');
+          const calories = Math.max(0, parseInt(fd.get('calories'), 10) || 0);
+          const protein = Math.max(0, parseInt(fd.get('protein'), 10) || 0);
+          const carbs = Math.max(0, parseInt(fd.get('carbs'), 10) || 0);
+          const fats = Math.max(0, parseInt(fd.get('fats'), 10) || 0);
+          const fileInput = addMealForm.querySelector('input[type="file"]');
+          const uploadedFile = fileInput && fileInput.files ? fileInput.files[0] : null;
+
+          const finishAddMeal = photoUrl => {
+            client.meals.unshift({
+              id: 'm_' + Date.now(),
+              date: mealDate,
+              mealType,
+              name: mealName,
+              calories,
+              protein,
+              carbs,
+              fats,
+              photoUrl
+            });
+            state.nutritionDateFilter = mealDate;
+            saveState();
+            showToast('บันทึกมื้ออาหารเรียบร้อยแล้ว');
+          };
+
+          if (uploadedFile) {
+            handleMealPhotoUpload(uploadedFile, finishAddMeal);
+          } else {
+            const fallbackPhoto = createMealSvgDataUrl(
+              mealName,
+              `${calories} kcal • Protein ${protein}g`,
+              '#047857',
+              '#064e3b',
+              '#fbbf24'
+            );
+            finishAddMeal(fallbackPhoto);
+          }
+        });
+      }
+
+      const addCheckInForm = document.getElementById('add-checkin-form');
+      if (addCheckInForm) {
+        addCheckInForm.addEventListener('submit', e => {
+          e.preventDefault();
+          const client = getSelectedClient();
+          const fd = new FormData(addCheckInForm);
+
+          client.checkIns.push({
+            id: 'ci_' + Date.now(),
+            date: '2026-12-05',
+            weight: parseFloat(fd.get('weight')) || 0,
+            waist: parseFloat(fd.get('waist')) || 0,
+            sleepHours: parseFloat(fd.get('sleepHours')) || 0,
+            fatigue: Math.min(5, Math.max(1, parseInt(fd.get('fatigue'), 10) || 3)),
+            stress: Math.min(5, Math.max(1, parseInt(fd.get('stress'), 10) || 3))
+          });
+
+          saveState();
+          showToast('บันทึก Check-in และอัปเดตกราฟเรียบร้อยแล้ว');
+        });
+      }
+
+      const searchInput = document.querySelector('[data-action="trainer-search"]');
+      if (searchInput) {
+        searchInput.addEventListener('input', e => {
+          state.trainerSearch = e.target.value;
+          render();
+        });
+      }
+
+      document.querySelectorAll('[data-action="trainer-filter"]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.trainerFilter = btn.dataset.filter;
+          render();
+        });
+      });
+
+      document.querySelectorAll('[data-action="select-trainer-client"]').forEach(card => {
+        card.addEventListener('click', () => {
+          state.selectedTrainerClientId = card.dataset.clientId;
+          saveState();
+          render();
+        });
+      });
+
+      document.querySelectorAll('[data-action="open-client-in-client-view"]').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          state.selectedClientId = btn.dataset.clientId;
+          state.role = 'client';
+          saveState();
+          render();
+        });
+      });
+
+      document.querySelectorAll('[data-action="extend-membership"]').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          const client = state.clients.find(c => c.id === btn.dataset.clientId);
+          if (!client) return;
+          const base = new Date(client.expiresAt + 'T00:00:00');
+          const safeBase = isNaN(base.getTime()) ? new Date('2026-12-05T00:00:00') : base;
+          safeBase.setDate(safeBase.getDate() + 14);
+          client.expiresAt = safeBase.toISOString().slice(0, 10);
+          client.isLocked = false;
+          saveState();
+          showToast(`ต่ออายุสมาชิกให้ ${client.nameTh} ถึงวันที่ ${client.expiresAt}`);
+        });
+      });
+
+      document.querySelectorAll('[data-action="toggle-lock-client"]').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          const client = state.clients.find(c => c.id === btn.dataset.clientId);
+          if (!client) return;
+          client.isLocked = !client.isLocked;
+          saveState();
+          showToast(
+            client.isLocked
+              ? `ล็อกสิทธิ์การเข้าถึงของ ${client.nameTh} แล้ว`
+              : `ปลดล็อกสิทธิ์การเข้าถึงของ ${client.nameTh} แล้ว`
+          );
+        });
+      });
+    }
+
+    // เริ่มต้นแสดงผลแอปเมื่อหน้าเว็บพร้อมใช้งาน
+    window.addEventListener('DOMContentLoaded', render);
+  </script>
+</body>
+</html>
